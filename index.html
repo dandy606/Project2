@@ -1,0 +1,219 @@
+<!DOCTYPE html>
+<html>
+<head>
+  <title>Monitoring ESP32</title>
+  <script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <style>
+    body { background-color: #121212; color: #ffffff; font-family: Arial; text-align: center; }
+    h2 { color: #00e5ff; }
+    button { padding: 10px 20px; margin: 5px; border: none; border-radius: 8px; font-size: 16px; cursor: pointer; font-weight: bold; }
+    .start { background-color: #00e676; color: black; }
+    .stop { background-color: #ff5252; color: white; }
+    canvas { background-color: #1e1e1e; border-radius: 10px; margin: 20px auto; padding: 10px; max-width: 90%; display: block; }
+    table { margin: 20px auto; border-collapse: collapse; width: 90%; background-color: #1e1e1e; }
+    th, td { padding: 8px; border: 1px solid #333; }
+    th { background-color: #00bcd4; color: black; }
+    #status { font-size: 18px; margin: 10px; font-weight: bold; transition: 0.3s; }
+    
+    /* Style Tambahan untuk Interval */
+    .interval-container { margin: 20px; padding: 10px; background: #1e1e1e; display: inline-block; border-radius: 10px; border: 1px solid #333; }
+    #intervalInput { width: 60px; padding: 8px; border-radius: 5px; border: 1px solid #00e5ff; background: #121212; color: white; text-align: center; }
+    .btn-set { background-color: #00bcd4; color: black; padding: 8px 15px; font-size: 14px; }
+  </style>
+</head>
+
+<body>
+
+<h2>🌙 Monitoring Sensor ESP32</h2>
+<p id="status">Status: Menghubungkan...</p>
+
+<button class="start" onclick="setStatus('START')">🟢 START</button> 
+<button class="stop" onclick="setStatus('STOP')">🔴 STOP</button>
+
+<br>
+
+<div class="interval-container">
+  <label for="intervalInput">⏱️ Jeda Refresh (detik): </label>
+  <input type="number" id="intervalInput" value="3" min="1">
+  <button class="btn-set" onclick="updateInterval()">SET</button>
+</div>
+
+<h3>📊 Suhu (LM35 & DHT11)</h3>
+<canvas id="chartTemp"></canvas>
+
+<h3>💧 Kelembapan</h3>
+<canvas id="chartHum"></canvas>
+
+<h3>🚰 Flow Sensor</h3>
+<canvas id="chartFlow"></canvas>
+
+<br>
+
+<table id="data-table">
+  <thead>
+    <tr>
+      <th>Waktu</th>
+      <th>LM35</th>
+      <th>DHT11</th>
+      <th>Humidity</th>
+      <th>Flow</th>
+    </tr>
+  </thead>
+  <tbody id="table-body">
+  </tbody>
+</table>
+
+<script>
+// ===== CONFIG =====
+const sheetURL = "https://opensheet.elk.sh/1FPYOkyNUxfQHIs9WuXchkAKFpV8WczjSBQfyN1OB2YE/DATA";
+const controlURL = "https://script.google.com/macros/s/AKfycbx-cziGXnj42WpcGbeZ4xOm3-StjmqZ-n_8pJy9binWBI0ezmUJgbqPCJS1ONNBNLYN/exec";
+
+let isSystemRunning = false; 
+let dataTimer; // Variabel untuk menyimpan interval
+
+// ===== INITIALIZE CHARTS =====
+const chartOptions = { responsive: true, scales: { y: { beginAtZero: true } } };
+
+let chartTemp = new Chart(document.getElementById("chartTemp"), {
+  type: 'line',
+  data: { labels: [], datasets: [
+    { label: 'LM35 (°C)', data: [], borderColor: '#ff9800', tension: 0.3 },
+    { label: 'DHT11 (°C)', data: [], borderColor: '#00e5ff', tension: 0.3 }
+  ]},
+  options: chartOptions
+});
+
+let chartHum = new Chart(document.getElementById("chartHum"), {
+  type: 'line',
+  data: { labels: [], datasets: [
+    { label: 'Humidity (%)', data: [], borderColor: '#00e676', tension: 0.3 }
+  ]},
+  options: chartOptions
+});
+
+let chartFlow = new Chart(document.getElementById("chartFlow"), {
+  type: 'line',
+  data: { labels: [], datasets: [
+    { label: 'Flow (L/min)', data: [], borderColor: '#ff5252', tension: 0.3 }
+  ]},
+  options: chartOptions
+});
+
+// ===== FUNGSI KONTROL STATUS =====
+function setStatus(state) {
+  fetch(controlURL + "?setStatus=" + state)
+    .then(res => res.text())
+    .then(data => {
+      console.log("Status diubah ke: " + state);
+      getStatus(); 
+    });
+}
+
+function getStatus() {
+  fetch(controlURL)
+    .then(res => res.text())
+    .then(data => {
+      const statusClean = data.trim();
+      document.getElementById("status").innerText = "Status: " + statusClean;
+
+      if (statusClean === "START") {
+        isSystemRunning = true;
+        document.getElementById("status").style.color = "lightgreen";
+      } else {
+        isSystemRunning = false;
+        document.getElementById("status").style.color = "red";
+      }
+    })
+    .catch(err => console.error("Error ambil status:", err));
+}
+
+// ===== FUNGSI INTERVAL DINAMIS =====
+function updateInterval() {
+  const detik = document.getElementById("intervalInput").value;
+  
+  if (detik < 1) {
+    alert("Interval minimal 1 detik!");
+    return;
+  }
+
+  const ms = detik * 1000;
+  
+  // Hapus interval lama
+  clearInterval(dataTimer);
+  
+  // Set interval baru
+  dataTimer = setInterval(loadData, ms);
+  
+  alert("Refresh rate berhasil diatur ke " + detik + " detik");
+  console.log("Timer diperbarui ke: " + ms + "ms");
+}
+
+// ===== LOAD DATA SENSOR =====
+function loadData(){
+  if (!isSystemRunning) {
+    return; 
+  }
+
+  fetch(sheetURL)
+    .then(res => res.json())
+    .then(data => {
+      if (!data || data.length === 0) return;
+
+      const tableBody = document.getElementById("table-body");
+      tableBody.innerHTML = ""; 
+
+      let labels = [];
+      let lm35Data = [];
+      let dhtData = [];
+      let humData = [];
+      let flowData = [];
+
+      const lastData = data.slice(-10);
+
+      lastData.forEach(row => {
+        let lm35 = parseFloat(row.LM35 || 0);
+        let dht = parseFloat(row.DHT11 || 0);
+        let hum = parseFloat(row.Humidity || 0);
+        let flow = parseFloat(row.Flow || 0);
+
+        let tr = tableBody.insertRow();
+        tr.insertCell(0).innerText = row.Waktu;
+        tr.insertCell(1).innerText = lm35;
+        tr.insertCell(2).innerText = dht;
+        tr.insertCell(3).innerText = hum;
+        tr.insertCell(4).innerText = flow;
+
+        labels.push(row.Waktu);
+        lm35Data.push(lm35);
+        dhtData.push(dht);
+        humData.push(hum);
+        flowData.push(flow);
+      });
+
+      chartTemp.data.labels = labels;
+      chartTemp.data.datasets[0].data = lm35Data;
+      chartTemp.data.datasets[1].data = dhtData;
+      chartTemp.update('none');
+
+      chartHum.data.labels = labels;
+      chartHum.data.datasets[0].data = humData;
+      chartHum.update('none');
+
+      chartFlow.data.labels = labels;
+      chartFlow.data.datasets[0].data = flowData;
+      chartFlow.update('none');
+    })
+    .catch(err => console.error("Error load data:", err));
+}
+
+// ===== INISIALISASI AUTO REFRESH =====
+setInterval(getStatus, 2000); // Cek status tetap 2 detik sekali agar responsif
+dataTimer = setInterval(loadData, 3000); // Default awal 3 detik
+
+// Panggil pertama kali
+getStatus();
+
+</script>
+</body>
+</html>
